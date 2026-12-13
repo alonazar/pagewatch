@@ -294,7 +294,7 @@ func runSetup(p *prompter, existing *Config) (*Config, *State) {
 			page, skipNow := askPage(p, cfg)
 			cfg.Pages = append(cfg.Pages, page)
 			for _, w := range skipNow {
-				st.Found[stateKey(page.URL, w)] = true
+				st.remember(stateKey(page.URL, w), timeNow())
 			}
 			if !p.yesNo("\nWatch another page too?", false) {
 				break
@@ -512,7 +512,7 @@ func askPage(p *prompter, cfg *Config) (Page, []string) {
 	if p.yesNo("Send an alert about these right away?", false) {
 		return page, nil
 	}
-	fmt.Println("OK. You'll be alerted if they disappear and then come back.")
+	fmt.Println("OK. You'll be alerted if they disappear and then come back, or in a day if they're still there.")
 	return page, present
 }
 

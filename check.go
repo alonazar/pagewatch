@@ -18,18 +18,40 @@ import (
 // After this many failed checks in a row, send one alert that the page can't be opened.
 const failuresBeforeAlert = 3
 
+// A word that stays on a page is alerted about again after this long. Without
+// it, a listing that is taken down and put back up between two checks, or a
+// second listing with the same word, would never cause another alert.
+const remindAfter = 24 * time.Hour
+
+// timeNow is replaced in tests.
+var timeNow = time.Now
+
 // State is what pagewatch remembers between checks (state.json).
 type State struct {
 	// Found records which words were on each page at the last check,
-	// keyed by stateKey(url, word). An alert is sent only when a word
-	// goes from "not there" to "there".
-	Found      map[string]bool `json:"found"`
-	Failures   map[string]int  `json:"failures"`
-	LastCheck  time.Time       `json:"last_check"`
-	LastResult string          `json:"last_result"`
+	// keyed by stateKey(url, word). An alert is sent when a word goes from
+	// "not there" to "there", or when it has been there for remindAfter
+	// since the last alert (AlertedAt).
+	Found      map[string]bool      `json:"found"`
+	AlertedAt  map[string]time.Time `json:"alerted_at,omitempty"`
+	Failures   map[string]int       `json:"failures"`
+	LastCheck  time.Time            `json:"last_check"`
+	LastResult string               `json:"last_result"`
 }
 
 func stateKey(url, word string) string { return url + "\n" + strings.ToLower(word) }
+
+// remember marks a word as already alerted about at time t.
+func (st *State) remember(key string, t time.Time) {
+	if st.Found == nil {
+		st.Found = map[string]bool{}
+	}
+	if st.AlertedAt == nil {
+		st.AlertedAt = map[string]time.Time{}
+	}
+	st.Found[key] = true
+	st.AlertedAt[key] = t
+}
 
 func loadState() *State {
 	st := &State{}
@@ -63,8 +85,16 @@ type alertFunc func(title, message, link string) (int, error)
 // a line per page describing what happened.
 func runCheck(cfg *Config, st *State, alert alertFunc) []string {
 	var report []string
+	now := timeNow()
 	found := map[string]bool{}
+	alertedAt := map[string]time.Time{}
 	failures := map[string]int{}
+	keep := func(key string) { // carry a word's memory over to the new state
+		found[key] = true
+		if t, ok := st.AlertedAt[key]; ok {
+			alertedAt[key] = t
+		}
+	}
 
 	// failed counts a failure to open addr (the page itself, or a page
 	// embedded in it), and sends one alert when it keeps happening.
@@ -95,7 +125,7 @@ func runCheck(cfg *Config, st *State, alert alertFunc) []string {
 			failed(p.URL, p.URL, err)
 			for _, w := range words { // keep what we knew
 				if st.Found[stateKey(p.URL, w)] {
-					found[stateKey(p.URL, w)] = true
+					keep(stateKey(p.URL, w))
 				}
 			}
 			continue
@@ -112,10 +142,16 @@ func runCheck(cfg *Config, st *State, alert alertFunc) []string {
 		}
 
 		present := findWords(text, words, cfg.wholeWords())
-		var newlyFound []string
+		var newlyFound []string // to alert about: new, or still there after remindAfter
+		repeat := false         // at least one of them is a reminder
 		for _, w := range present {
-			if !st.Found[stateKey(p.URL, w)] {
+			key := stateKey(p.URL, w)
+			switch {
+			case !st.Found[key]:
 				newlyFound = append(newlyFound, w)
+			case now.Sub(st.AlertedAt[key]) >= remindAfter:
+				newlyFound = append(newlyFound, w)
+				repeat = true
 			}
 		}
 
@@ -135,12 +171,19 @@ func runCheck(cfg *Config, st *State, alert alertFunc) []string {
 			isNew[w] = true
 		}
 		for _, w := range present {
-			if !isNew[w] || alerted {
-				found[stateKey(p.URL, w)] = true
+			key := stateKey(p.URL, w)
+			switch {
+			case isNew[w] && alerted:
+				found[key] = true
+				alertedAt[key] = now
+			case !isNew[w]:
+				keep(key)
 			}
 		}
 
 		switch {
+		case len(newlyFound) > 0 && alerted && repeat:
+			report = append(report, fmt.Sprintf("%s: found %s (a day or more since the last alert), alert sent", p.URL, quoteList(newlyFound)))
 		case len(newlyFound) > 0 && alerted:
 			report = append(report, fmt.Sprintf("%s: found %s, alert sent", p.URL, quoteList(newlyFound)))
 		case len(newlyFound) > 0:
@@ -153,8 +196,9 @@ func runCheck(cfg *Config, st *State, alert alertFunc) []string {
 	}
 
 	st.Found = found
+	st.AlertedAt = alertedAt
 	st.Failures = failures
-	st.LastCheck = time.Now()
+	st.LastCheck = now
 	st.LastResult = strings.Join(report, "; ")
 	return report
 }

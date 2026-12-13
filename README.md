@@ -4,7 +4,9 @@ Get an alert on your phone when certain words appear on a web page.
 
 pagewatch checks the page every 10 minutes, 30 minutes or hour (your choice). When one of your
 words shows up, it alerts you by **phone notification**, **text message (SMS)**, **WhatsApp** or
-**email**. Each word triggers one alert when it first appears, not one at every check.
+**email**. Each word triggers one alert when it appears, not one at every check. If it's still
+there a day later, you get another alert, so a listing that was taken down and put back up (or a
+new listing with the same word) isn't missed.
 
 It works on **Windows** and **Mac**. There is nothing else to install.
 
